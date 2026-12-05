@@ -1,8 +1,12 @@
 # Jio-linked personal channel accounts
 
+## Policies and app agreement
+
+Public pages at /privacy and /terms explain account and channel data, administrator access to saved links, current retention and deletion controls, and responsibility for user-added streams. No contact information is published. App 2.0.43 requires an unchecked agreement box before account fields appear; this is a per-dialog gate, with no separate uploaded consent-history record.
+
 ## Account recovery
 
-Forgot ID and Forgot password on the public sign-in page (and in app 2.0.43-custom) open `/recover?mode=id` or `/recover?mode=password`. Both verify the registered mobile number through the existing rate-limited OTP service. An ID is returned only after successful verification. Password recovery then provides a five-minute, single-use grant to set a new password; the current password cannot be displayed.
+Forgot ID and Forgot password on the public sign-in page (and in app 2.0.43) open `/recover?mode=id` or `/recover?mode=password`. Both verify the registered mobile number through the existing rate-limited OTP service. An ID is returned only after successful verification. Password recovery then provides a five-minute, single-use grant to set a new password; the current password cannot be displayed.
 
 Recovery challenges are purpose-bound and separate from signup challenges. Grant hashes, expiry and the verified Auth UUID live in a service-only table with RLS and no browser grants. The server atomically claims the grant before changing the password through Auth's admin API. It accepts no client-selected account ID/phone at reset time. Older portal access tokens are rejected using a password-change cutoff; installed channel credentials and saved channels are retained. Administrators continue using the separate environment-managed sign-in and cannot reset that password through mobile recovery.
 
