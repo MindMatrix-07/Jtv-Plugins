@@ -1,4 +1,4 @@
-import { hash, HttpError } from '../server/backend.js';
+import { hash, HttpError, createJioCipher } from '../server/backend.js';
 export async function fixture() {
  const plugin={id:'11111111-1111-4111-8111-111111111111',name:'JTV Channels',slug:'jtv-channels',enabled:true,created_at:new Date().toISOString()};
  const alice={id:'22222222-2222-4222-8222-222222222222',name:'Living room TV',email:'alice@example.test',enabled:true,created_at:new Date().toISOString()};
@@ -39,6 +39,12 @@ export async function fixture() {
  attemptEnrollment:async id=>{const e=enrollments.get(id);if(!e||e.consumed||e.attempts>=5)return null;e.attempts++;return e.phone;},
  consumeEnrollment:async id=>{const e=enrollments.get(id);if(!e||e.consumed)return false;e.consumed=true;return true;}
  });
- const jioIdentity={send:async()=>{},verify:async(phone,otp)=>{if(otp!=='123456')throw new HttpError(401,'Invalid Jio code');}};
- return {store,auth,tokens,plugin,alice,bob,shared,privateChannel,config,jioIdentity,enrollments};
+ const jioIdentity={send:async()=>{},verify:async(phone,otp)=>{if(otp!=='123456')throw new HttpError(401,'Invalid Jio code');return{ssoToken:'private-jio-'+phone,authToken:'private-jio-auth',refreshToken:'private-refresh',deviceId:'preview-device'};}};
+ const connections=new Map();
+ store.jioConnection=async id=>connections.get(id);
+ store.saveJioConnection=async(id,value)=>connections.set(id,{...connections.get(id),...value});
+ store.deleteJioConnection=async id=>connections.delete(id);
+ const jioCipher=createJioCipher('local-test-only-encryption-key');
+ const epg=async()=>[{title:'Preview programme',description:'Local sample guide',startMs:Date.now()-60000,stopMs:Date.now()+3600000}];
+ return {store,auth,tokens,plugin,alice,bob,shared,privateChannel,config,jioIdentity,enrollments,connections,jioCipher,epg};
 }

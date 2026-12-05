@@ -8,11 +8,21 @@ The public website now accepts the account ID and password created in the Androi
 4. Sign in on the public website using that ID and password to manage your own channels.
 5. The app receives the user's channels plus any admin-shared/assigned channels when it refreshes.
 
-The website defaults to user sign-in. Administrator sign in opens the existing admin workspace, where Review links reveals source URLs and headers for any channel. Users cannot inspect another user's sources or assign themselves global access.
+The website defaults to user sign-in. Administrator sign-in at `/admin` opens the admin workspace, where Review links reveals source URLs and headers for any channel. Users cannot inspect another user's sources or assign themselves global access.
+
+## Jio connection for channel details and EPG
+
+In Add/Edit channel, use **Jio channel details & EPG** to sign in to Jio with your number and code. This retains a usable Jio session for channel search and guide requests. Typing a channel name shows matches; one exact match links automatically, while ambiguous matches require selection. Selecting a match copies the Jio name, logo, category, language, channel number, STB number, aspect ratio and EPG channel ID, and loads today's current/upcoming programmes in IST. The custom stream URL and its headers remain unchanged.
+
+The portal and Jio sign-ins serve different purposes: ID/password or admin credentials authorize portal access, while the connected Jio session supplies channel details and EPG. Sessions belong to the signed-in Auth UUID; users and administrators connect independently. The backend encrypts Jio credentials using AES-GCM with the account UUID as authenticated data and a key derived from its server-only service credential. The browser receives only connection status and a masked phone. The session table has RLS enabled with no client grants. Rotating the service credential requires users to reconnect Jio.
+
+New app account registration retains its verified Jio session after the account password authenticates successfully. Existing accounts can connect from the website. Sessions expire after at most 12 hours (earlier if the access token says so); reconnect when expired or rejected by Jio. Disconnect removes the saved connection. Existing channel metadata remains saved. EPG preview does not replace the app's guide sources: the plugin supplies `jioChannelId`, which the app uses to associate its programme guide with your custom stream.
+
+Authenticated routes under either `/api/account` or `/api/admin`: `GET/DELETE /jio/connection`, `POST /jio/connect/send`, `POST /jio/connect/verify`, `GET /jio?q=…`, `GET /jio/epg?channelId=…`. OTP sending is a deliberate user action. Automated tests use a simulated Jio identity service; real OTP delivery and a real connected Jio lookup require the account owner.
 
 ## Identity and ownership
 
-A phone number sent by a client is not trusted as proof. Account creation requires successful server-side verification of a Jio OTP with a time-limited, rate-limited challenge. The app prefills the number from its Jio phone sign-in. Shared server-login credentials cannot establish a personal phone identity; those users must first sign in with their own Jio number. Jio tokens are only handled transiently during verification and are never saved to the account database.
+A phone number sent by a client is not trusted as proof. Account creation requires successful server-side verification of a Jio OTP with a time-limited, rate-limited challenge. The app prefills the number from its Jio phone sign-in. Shared server-login credentials cannot establish a personal phone identity; those users must first sign in with their own Jio number. Jio credentials are retained only as encrypted sessions in the server-managed connection table for channel lookup and EPG; they are never returned to browser clients or written into user profiles.
 
 Supabase Auth handles password hashing and sessions. An internal, deterministic email identifier derived from the verified phone is used solely for Auth's password grant; it is not a contact address and no email is sent. The real Jio number, public account ID and Auth user UUID are mapped in the private jtv_users table. Passwords and OTP values are not stored in application tables or APK preferences. Existing IDs are retained for an already registered phone. Existing accounts are not silently password-reset by registration.
 

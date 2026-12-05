@@ -15,7 +15,7 @@ export function metadata(c) {
 }
 const publicColumns = 'id,plugin_id,name,logo_url,category,language,channel_number,tv_number,jio_channel_id,aspect_ratio,audience,enabled,stream_format,owner_user_id,created_at,updated_at';
 
-export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioNumberVerification,
+export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioNumberVerification, epg = fetchJioEpg, jioCipher = null,
   adminEnvProofHash = '', adminAuthUserId = '' }) {
   async function adminProof(req) {
     if(!adminEnvProofHash)return;
@@ -45,6 +45,51 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
     const profile=await store.memberByAuth(identity.id);
     assert(profile?.enabled,'Account access is disabled',403);
     return profile;
+  }
+  async function connectedJio(identityId) {
+    const row=await store.jioConnection(identityId);
+    assert(row?.encrypted_session && jioCipher,'Connect Jio for channel details and EPG.',428);
+    const session=await jioCipher.open(row.encrypted_session,identityId);
+    assert(session.expiresAt>Date.now(),'Your Jio session expired. Connect Jio again.',428);
+    return session;
+  }
+  async function rememberJio(identityId,phone,session) {
+    assert(jioCipher && session?.ssoToken,'Jio did not return a usable session. Please reconnect.',502);
+    await store.saveJioConnection(identityId,{encrypted_session:await jioCipher.seal({...session,expiresAt:jioSessionExpiry(session)},identityId),phone_masked:'+91 ••••••'+phone.slice(-4),challenge_id:null,updated_at:new Date().toISOString()});
+  }
+  async function jioRoute(req,u,identityId) {
+    const path=u.searchParams.get('route')||u.pathname;
+    if(path.endsWith('/jio/connection') && req.method==='GET') {
+      const row=await store.jioConnection(identityId);
+      let connected=false;
+      if(row?.encrypted_session && jioCipher){try{connected=(await jioCipher.open(row.encrypted_session,identityId)).expiresAt>Date.now();}catch{}}
+      return json({connected,phone:row?.phone_masked||'',expired:!!row?.encrypted_session&&!connected});
+    }
+    if(path.endsWith('/jio/connection') && req.method==='DELETE'){await store.deleteJioConnection(identityId);return json({ok:true});}
+    if(path.endsWith('/jio/connect/send') && req.method==='POST'){
+      const d=await body(req),phone=normalizeJioPhone(d.phone);
+      const challengeId=await store.beginEnrollment(phone);
+      assert(challengeId,'Please wait before requesting another code. Try again in a minute.',429);
+      await jioIdentity.send(phone);
+      await store.saveJioConnection(identityId,{challenge_id:challengeId});
+      return json({challengeId,message:'Enter your Jio code to connect channel details and EPG.'});
+    }
+    if(path.endsWith('/jio/connect/verify') && req.method==='POST'){
+      const d=await body(req),row=await store.jioConnection(identityId);
+      assert(typeof d.challengeId==='string' && row?.challenge_id===d.challengeId,'Request a Jio code from this account first.',403);
+      assert(/^\d{6}$/.test(d.otp||''),'Enter the six-digit Jio code');
+      const phone=await store.attemptEnrollment(d.challengeId);assert(phone,'Code expired or too many attempts. Request a new code.',422);
+      let session;try{session=await jioIdentity.verify(phone,d.otp);}catch(e){if(e.status===401)throw new HttpError(422,'Jio did not accept this code. Request a new code if it expired.');throw e;}
+      assert(await store.consumeEnrollment(d.challengeId),'This code has already been used.',409);
+      await rememberJio(identityId,phone,session);
+      return json({connected:true,phone:'+91 ••••••'+phone.slice(-4)});
+    }
+    if(path.endsWith('/jio/epg') && req.method==='GET'){
+      const id=u.searchParams.get('channelId')||'';assert(/^[1-9]\d{0,9}$/.test(id),'Choose a valid Jio channel');
+      return json({channelId:id,programs:await epg(id,await connectedJio(identityId))});
+    }
+    if(path.endsWith('/jio') && req.method==='GET')return json({channels:await jio(u.searchParams.get('q')||'',await connectedJio(identityId))});
+    throw new HttpError(404,'Not found');
   }
   async function saveChannel(d, member=null) {
     const old = d.id ? await store.channel(d.id) : null;
@@ -138,7 +183,7 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
         assert(/^\d{6}$/.test(d.otp||''),'Enter the six-digit Jio code');
         const phone=await store.attemptEnrollment(d.challengeId);
         assert(phone,'Code expired or too many attempts. Request a new code.',401);
-        await jioIdentity.verify(phone,d.otp);
+        const jioSession=await jioIdentity.verify(phone,d.otp);
         assert(await store.consumeEnrollment(d.challengeId),'This verification has already been used.',409);
         let profile=await store.memberByPhone(phone);
         if(!profile){
@@ -148,7 +193,9 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
           try{ profile=await store.insert('jtv_users',{name:'Jio user '+phone.slice(-4),jio_phone:phone,public_id:publicId,auth_user_id:identity.id,enabled:true}); }
           catch(e){profile=await store.memberByPhone(phone);if(!profile)throw e;}
         }
-        try{return json(await accountResult(profile,d.password,d.forApp===true));}
+        try{const result=await accountResult(profile,d.password,d.forApp===true);
+          if(jioCipher && jioSession?.ssoToken)await rememberJio(profile.auth_user_id,phone,jioSession);
+          return json(result);}
         catch(e){if(e.status===401)return json({error:'This number already has an account. Sign in with its existing password.',publicId:profile.public_id},409);throw e;}
       }
       if(path==='/account/login' && req.method==='POST') {
@@ -166,7 +213,7 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
           return json({role:'user',profile:{publicId:current.public_id,phone:current.jio_phone,name:current.name},plugins:plugin?[plugin]:[],users:[],keys:[],
             channels:channels.map(c=>({...metadata(c),pluginId:c.plugin_id,audience:'users',enabled:c.enabled,streamFormat:c.stream_format,userIds:[current.id]}))});
         }
-        if(path==='/account/jio' && req.method==='GET')return json({channels:await jio(u.searchParams.get('q')||'')});
+        if(path==='/account/jio'||path.startsWith('/account/jio/'))return await jioRoute(req,u,current.auth_user_id);
         if(path==='/account/channels' && req.method==='POST')return json(await saveChannel(await body(req),current));
         const own=path.match(/^\/account\/channels\/([a-f0-9-]+)$/i);
         if(own && req.method==='DELETE'){
@@ -206,7 +253,7 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
           return json({role:'admin',plugins,users,channels:channels.map(c=>({...metadata(c),pluginId:c.plugin_id,audience:c.audience,enabled:c.enabled,streamFormat:c.stream_format,ownerUserId:c.owner_user_id,
             userIds:assignments.filter(a=>a.channel_id===c.id).map(a=>a.user_id)})),keys});
         }
-        if (path === '/admin/jio' && req.method === 'GET') return json({channels:await jio(u.searchParams.get('q') || '')});
+        if(path==='/admin/jio'||path.startsWith('/admin/jio/'))return await jioRoute(req,u,current.id);
         if (path === '/admin/plugins' && req.method === 'POST') {
           const d = await body(req), name = text(d.name,120), slug = text(d.slug,60).toLowerCase();
           assert(name && /^[a-z0-9][a-z0-9-]{1,59}$/.test(slug), 'Enter a name and a lowercase slug with 2–60 letters, numbers or hyphens');
@@ -257,14 +304,17 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
 
 export class SupabaseStore {
   constructor(url,key) { this.url=url.replace(/\/$/,''); this.key=key; }
-  async request(path,{method='GET',body:payload}={}) {
+  async request(path,{method='GET',body:payload,prefer='return=representation'}={}) {
     const response = await fetch(`${this.url}/rest/v1/${path}`,{method,headers:{apikey:this.key,Authorization:`Bearer ${this.key}`,
-      'Content-Type':'application/json',Prefer:'return=representation'},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+      'Content-Type':'application/json',Prefer:prefer},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
     const value = await response.json().catch(()=>null);
     if(!response.ok) throw new HttpError(response.status===409?409:503,response.status===409?'A record with these details already exists.':'Database request failed.');
     return value;
   }
   query(table,params={}) { return this.request(`${table}?${new URLSearchParams(params)}`); }
+  async jioConnection(id){return (await this.query('jtv_jio_connections',{select:'*',auth_user_id:`eq.${id}`,limit:'1'}))[0];}
+  saveJioConnection(id,value){return this.request('jtv_jio_connections?on_conflict=auth_user_id',{method:'POST',body:{auth_user_id:id,...value},prefer:'resolution=merge-duplicates,return=representation'});}
+  deleteJioConnection(id){return this.request(`jtv_jio_connections?auth_user_id=eq.${encodeURIComponent(id)}`,{method:'DELETE'});}
   async memberByAuth(id){return (await this.query('jtv_users',{select:'*',auth_user_id:`eq.${id}`,limit:'1'}))[0];}
   async memberByPhone(phone){return (await this.query('jtv_users',{select:'*',jio_phone:`eq.${phone}`,limit:'1'}))[0];}
   async memberByPublicId(id){return (await this.query('jtv_users',{select:'*',public_id:`eq.${id}`,limit:'1'}))[0];}
@@ -320,20 +370,49 @@ export function supabaseAuth(url,key) {
     }};
 }
 
-let jioCache;
-export async function searchJio(query) {
+const jioCache=new Map();
+function jioHeaders(session){return {'User-Agent':'okhttp/4.12.0',appname:'RJIL_JioTV',os:'android',devicetype:'phone',ssoToken:session.ssoToken,Accesstoken:session.authToken||'',Crmid:session.crmid||'',uniqueId:session.uniqueId||'',deviceId:session.deviceId||'',userId:session.userId||''};}
+async function jioJson(url,session){
+  let r;try{r=await fetch(url,{headers:jioHeaders(session),signal:AbortSignal.timeout(12000)});}catch{throw new HttpError(502,'Jio is not reachable right now. Please retry.');}
+  if(r.status===401||r.status===403)throw new HttpError(428,'Jio refused this session. Connect Jio again.');
+  assert(r.ok,'Jio data is temporarily unavailable.',502);
+  try{return await r.json();}catch{throw new HttpError(502,'Jio returned an invalid response. Please retry.');}
+}
+export async function searchJio(query,session) {
   query=text(query,100).toLowerCase(); if(query.length<2) return [];
-  if(!jioCache || Date.now()-jioCache.time>1800000) {
+  assert(session?.ssoToken,'Connect Jio for channel details and EPG.',428);
+  const cacheKey=await hash(session.ssoToken);let cached=jioCache.get(cacheKey);
+  if(!cached || Date.now()-cached.time>1800000) {
     const root='https://jiotvapi.cdn.jio.com/apis';
-    const responses=await Promise.all([fetch(`${root}/v3.1/getMobileChannelList/get/?langId=6&os=android&devicetype=phone&usertype=JIO&version=422`,{signal:AbortSignal.timeout(12000)}),fetch(`${root}/v1.3/dictionary/dictionary?langId=6`,{signal:AbortSignal.timeout(12000)})]);
-    if(!responses[0].ok) throw new HttpError(502,'Jio catalogue is temporarily unavailable');
-    const [data,dict]=await Promise.all([responses[0].json(),responses[1].ok?responses[1].json():Promise.resolve({})]);
+    const [data,dict]=await Promise.all([jioJson(`${root}/v3.1/getMobileChannelList/get/?langId=6&os=android&devicetype=phone&usertype=JIO&version=422`,session),jioJson(`${root}/v1.3/dictionary/dictionary?langId=6`,session)]);
+    assert(Array.isArray(data.result)&&data.result.length>0,'Jio returned no channel catalogue. Please retry.',502);
     const languages={'1':'Hindi','2':'Marathi','3':'Punjabi','4':'Urdu','5':'Bengali','6':'English','7':'Malayalam','8':'Tamil','9':'Gujarati','10':'Odia','11':'Telugu','12':'Bhojpuri','13':'Kannada','14':'Assamese','15':'Nepali','16':'French'};
-    jioCache={time:Date.now(),channels:(data.result||[]).map(c=>({id:String(c.channel_id),name:c.channel_name,logoUrl:`https://jiotvimages.cdn.jio.com/dare_images/images/${c.logoUrl}`,
+    cached={time:Date.now(),channels:data.result.filter(c=>c.channel_id&&c.channel_name).map(c=>({id:String(c.channel_id),name:c.channel_name,logoUrl:c.logoUrl?`https://jiotvimages.cdn.jio.com/dare_images/images/${c.logoUrl}`:'',
       category:dict.channelCategoryMapping?.[String(c.channelCategoryId)] || 'Other',language:languages[String(c.channelLanguageId)] || 'Other',
       channelNumber:Number(c.channel_id),tvNumber:Number(c.stbChannelNumber || 0),jioChannelId:String(c.channel_id),aspectRatio:c.aspectRatio||''}))};
+    if(jioCache.size>=30)jioCache.delete(jioCache.keys().next().value);jioCache.set(cacheKey,cached);
   }
-  return jioCache.channels.filter(c=>c.name.toLowerCase().includes(query)).sort((a,b)=>(a.name.toLowerCase()!==query)-(b.name.toLowerCase()!==query)).slice(0,12);
+  return cached.channels.filter(c=>c.name.toLowerCase().includes(query)).sort((a,b)=>(a.name.toLowerCase()!==query)-(b.name.toLowerCase()!==query)).slice(0,12);
+}
+
+export async function fetchJioEpg(channelId,session){
+  const d=await jioJson(`https://jiotvapi.cdn.jio.com/apis/v1.3/getepg/get?offset=0&channel_id=${encodeURIComponent(channelId)}&langId=6`,session);
+  assert(Array.isArray(d.epg),'Jio returned no guide for this channel.',502);
+  const millis=v=>{const n=Number(v);return n<1e12?n*1000:n;};
+  return d.epg.map(p=>({title:text(p.showname,500),description:text(p.description,4000),startMs:millis(p.startEpoch),stopMs:millis(p.endEpoch)}))
+    .filter(p=>p.title&&Number.isFinite(p.startMs)&&p.startMs>0&&p.stopMs>p.startMs&&p.stopMs>Date.now()).sort((a,b)=>a.startMs-b.startMs).slice(0,8);
+}
+function jioSessionExpiry(session){
+  let end=Date.now()+12*60*60*1000;
+  try{const payload=JSON.parse(atob(session.authToken.split('.')[1].replaceAll('-','+').replaceAll('_','/')));if(Number.isFinite(payload.exp))end=Math.min(end,payload.exp*1000);}catch{}
+  return end;
+}
+export function createJioCipher(secret){
+  const key=crypto.subtle.digest('SHA-256',new TextEncoder().encode('jtv-jio-session-v1:'+secret)).then(raw=>crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']));
+  const encode=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
+  const decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+  return {async seal(value,id){const iv=crypto.getRandomValues(new Uint8Array(12));const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(id)},await key,new TextEncoder().encode(JSON.stringify(value)));return encode(iv)+'.'+encode(encrypted);},
+    async open(value,id){try{const [iv,data]=value.split('.');return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(iv),additionalData:new TextEncoder().encode(id)},await key,decode(data))));}catch{throw new HttpError(428,'Connect Jio again to restore channel details and EPG.');}}};
 }
 
 export function normalizeJioPhone(value){
@@ -342,8 +421,9 @@ export function normalizeJioPhone(value){
 }
 export const jioNumberVerification={
   async request(action,phone,otp){
-    const r=await fetch('https://jiotvapi.media.jio.com/userservice/apis/v1/loginotp/'+action,{method:'POST',headers:{'Content-Type':'application/json','User-Agent':'okhttp/4.12.0',os:'android',devicetype:'phone',appname:'RJIL_JioTV'},body:JSON.stringify({number:btoa(phone),...(otp?{otp,deviceInfo:{consumptionDeviceName:'JTV',info:{type:'android',platform:{name:'android'},androidId:crypto.randomUUID()}}}:{})}),signal:AbortSignal.timeout(15000)});
+    const deviceId=crypto.randomUUID();
+    const r=await fetch('https://jiotvapi.media.jio.com/userservice/apis/v1/loginotp/'+action,{method:'POST',headers:{'Content-Type':'application/json','User-Agent':'okhttp/4.12.0',os:'android',devicetype:'phone',appname:'RJIL_JioTV'},body:JSON.stringify({number:btoa(phone),...(otp?{otp,deviceInfo:{consumptionDeviceName:'JTV',info:{type:'android',platform:{name:'android'},androidId:deviceId}}}:{})}),signal:AbortSignal.timeout(15000)});
     if(!r.ok)throw new HttpError(action==='send'?502:401,action==='send'?'Jio could not send the code. Please retry later.':'Jio did not accept this code.');
-    if(action==='verify'){const d=await r.json();assert(typeof d.ssoToken==='string'&&d.ssoToken.length>0,'Jio did not verify this number',401);}
+    if(action==='verify'){const d=await r.json();assert(typeof d.ssoToken==='string'&&d.ssoToken.length>0,'Jio did not verify this number',401);const user=d.sessionAttributes?.user||{};return {ssoToken:d.ssoToken,authToken:d.authToken||'',refreshToken:d.refreshToken||'',crmid:user.subscriberId||'',uniqueId:user.unique||'',deviceId:d.deviceId||deviceId,userId:user.uid||''};}
   },send(phone){return this.request('send',phone);},verify(phone,otp){return this.request('verify',phone,otp);}
 };
