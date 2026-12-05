@@ -5,7 +5,8 @@ const languages={'1':'Hindi','2':'Marathi','3':'Punjabi','4':'Urdu','5':'Bengali
 let cached,pending;
 const guides=new Map();
 async function read(path){
- let response;try{response=await fetch(root+path,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000)});}catch{throw new Error('Your browser could not reach Jio. Check your connection and retry.');}
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),12000);
+ let response;try{response=await fetch(root+path,{credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal});}catch(error){if(error.name==='AbortError')throw new Error('Jio took too long to respond. Please retry.');throw new Error('The browser blocked the live Jio request. Try reloading this page.');}finally{clearTimeout(timer);}
  if(!response.ok)throw new Error('Jio returned HTTP '+response.status+'. Please retry from your Jio connection.');
  try{return await response.json();}catch{throw new Error('Jio returned an invalid response. Please retry.');}
 }
