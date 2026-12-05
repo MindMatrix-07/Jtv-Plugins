@@ -1,5 +1,13 @@
 # Jio-linked personal channel accounts
 
+## Account recovery
+
+Forgot ID and Forgot password on the public sign-in page (and in app 2.0.43-custom) open `/recover?mode=id` or `/recover?mode=password`. Both verify the registered mobile number through the existing rate-limited OTP service. An ID is returned only after successful verification. Password recovery then provides a five-minute, single-use grant to set a new password; the current password cannot be displayed.
+
+Recovery challenges are purpose-bound and separate from signup challenges. Grant hashes, expiry and the verified Auth UUID live in a service-only table with RLS and no browser grants. The server atomically claims the grant before changing the password through Auth's admin API. It accepts no client-selected account ID/phone at reset time. Older portal access tokens are rejected using a password-change cutoff; installed channel credentials and saved channels are retained. Administrators continue using the separate environment-managed sign-in and cannot reset that password through mobile recovery.
+
+Endpoints: `POST /api/account/recovery/send` (`phone`, `kind`); `POST /api/account/recovery/verify` (`challengeId`, `kind`, `otp`); `POST /api/account/recovery/reset` (`resetTicket`, `password`, `confirmPassword`). No password or reset grant is put into a URL or persistent browser storage. Real OTP delivery must be checked by the account owner; automated recovery tests use the local simulated identity service.
+
 The public website now accepts the account ID and password created in the Android app. The main JTV Channels plugin is built into app 2.0.40-custom and newer; ordinary users do not copy plugin URLs or access keys.
 
 1. Sign in to Jio in the Android app with your own number.

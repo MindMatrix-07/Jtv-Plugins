@@ -113,6 +113,7 @@ $('#editor').addEventListener('cancel',()=>{submitHandler=null;$('#editor-form')
 $('#editor-form').addEventListener('submit',async e=>{e.preventDefault();if(!submitHandler)return;const save=submitHandler;$('#dialog-error').textContent='';$('#dialog-submit').disabled=true;try{const result=await save(formValues());if(result!==false){closeDialog();await loadState();}}catch(err){$('#dialog-error').textContent=err.message;}finally{$('#dialog-submit').disabled=false;}});
 document.querySelectorAll('[data-sign-out]').forEach(n=>n.addEventListener('click',async()=>{try{await api(area()+'/logout',{method:'POST',body:{}});}finally{showLogin();data={plugins:[],users:[],channels:[],keys:[]};}}));
 function authMode(kind){
+ $('#account-help').hidden=adminPage;
  kind=adminPage?'admin':'user';
  role=kind;setupToken='';
  $('#email-label').hidden=false;$('#login-email').required=true;$('#confirm-label').hidden=true;$('#confirm-password').required=false;$('#login-password').minLength=0;$('#login-password').autocomplete='current-password';
@@ -142,6 +143,7 @@ async function start(){try{
  $('#login-password').minLength=12;$('#login-password').autocomplete='new-password';$('#login-button').textContent='Create admin password';
  }else{
  authMode(adminPage?'admin':'user');
+ if(!adminPage){try{const recovered=sessionStorage.getItem('recoveredAccountId');if(/^JTV-[A-F0-9]{12}$/.test(recovered||''))$('#login-email').value=recovered;sessionStorage.removeItem('recoveredAccountId');}catch{}}
  try{const session=await api(adminPage?'/admin/session':'/account/session');await enter(session,adminPage?'admin':'user');}catch{}
  }
  }catch{$('#service-status').textContent='The service is unavailable. Please retry in a moment.';}}

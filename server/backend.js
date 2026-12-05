@@ -44,6 +44,10 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
     const identity=await auth.user(token);
     const profile=await store.memberByAuth(identity.id);
     assert(profile?.enabled,'Account access is disabled',403);
+    if(profile.password_changed_at){
+      let issued=0;try{issued=JSON.parse(atob(token.split('.')[1].replaceAll('-','+').replaceAll('_','/'))).iat;}catch{}
+      assert(Number.isFinite(issued)&&issued*1000>=Date.parse(profile.password_changed_at),'Your password changed. Please sign in again.',401);
+    }
     return profile;
   }
   async function connectedJio(identityId) {
@@ -205,6 +209,43 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
           return json(result);}
         catch(e){if(e.status===401)return json({error:'This number already has an account. Sign in with its existing password.',publicId:profile.public_id},409);throw e;}
       }
+      if(path==='/account/recovery/send' && req.method==='POST') {
+        const d=await body(req);let phone;
+        try{phone=normalizeJioPhone(d.phone);}catch{throw new HttpError(400,'Enter a valid registered mobile number.');}
+        assert(['id','password'].includes(d.kind),'Choose ID or password recovery.');
+        const challengeId=await store.beginEnrollment(phone);
+        assert(challengeId,'Please wait before requesting another code. Try again in a minute.',429);
+        await store.beginRecovery(challengeId,d.kind);
+        try{await jioIdentity.send(phone);}catch{throw new HttpError(502,'The verification service could not send the code. Please retry later.');}
+        return json({challengeId,message:'Enter the six-digit code sent to your registered number.'});
+      }
+      if(path==='/account/recovery/verify' && req.method==='POST') {
+        const d=await body(req);
+        assert(['id','password'].includes(d.kind)&&typeof d.challengeId==='string'&&/^[a-f0-9-]{36}$/i.test(d.challengeId),'Invalid recovery request.');
+        assert(/^\d{6}$/.test(d.otp||''),'Enter the six-digit code.');
+        assert(await store.recoveryChallenge(d.challengeId,d.kind),'This recovery request expired. Request a new code.',422);
+        const phone=await store.attemptEnrollment(d.challengeId);assert(phone,'Code expired or too many attempts. Request a new code.',422);
+        try{await jioIdentity.verify(phone,d.otp);}catch(e){if(e.status===401)throw new HttpError(422,'The code was not accepted. Please try again.');throw e;}
+        assert(await store.consumeEnrollment(d.challengeId),'This code has already been used. Request a new code.',409);
+        const profile=await store.memberByPhone(phone);
+        assert(profile?.auth_user_id&&profile.public_id,'No channel account is linked to this number. Create an account in the app first.',404);
+        assert(profile.enabled&&profile.auth_user_id!==adminAuthUserId,'This account cannot be recovered here.',403);
+        const ticket=d.kind==='password'?'rcv_'+btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,''):null;
+        await store.completeRecovery(d.challengeId,{auth_user_id:profile.auth_user_id,verified:true,used:!ticket,ticket_hash:ticket?await hash(ticket):null,expires_at:new Date(Date.now()+300000).toISOString()});
+        return json({publicId:profile.public_id,...(ticket?{resetTicket:ticket}:{} )});
+      }
+      if(path==='/account/recovery/reset' && req.method==='POST') {
+        const d=await body(req);
+        assert(typeof d.password==='string'&&d.password.length>=8&&d.password.length<=128,'Use a password with 8 to 128 characters.');
+        assert(d.confirmPassword===d.password,'The passwords do not match.');
+        assert(/^rcv_[A-Za-z0-9_-]{43}$/.test(d.resetTicket||''),'Verify your number before setting a new password.',422);
+        const id=await store.claimRecoveryTicket(await hash(d.resetTicket));
+        assert(id,'This reset request expired or was already used. Verify your number again.',422);
+        const profile=await store.memberByAuth(id);assert(profile?.enabled&&id!==adminAuthUserId,'This account cannot be recovered here.',403);
+        await store.patch('jtv_users',profile.id,{password_changed_at:new Date(Math.floor(Date.now()/1000)*1000).toISOString()});
+        await auth.resetMemberPassword(id,d.password);
+        return json({ok:true,publicId:profile.public_id});
+      }
       if(path==='/account/login' && req.method==='POST') {
         const d=await body(req), publicId=text(d.id,30).toUpperCase();
         assert(/^JTV-[A-F0-9]{12}$/.test(publicId) && typeof d.password==='string','ID or password is incorrect',401);
@@ -319,6 +360,10 @@ export class SupabaseStore {
     return value;
   }
   query(table,params={}) { return this.request(`${table}?${new URLSearchParams(params)}`); }
+  beginRecovery(id,kind){return this.request('jtv_account_recovery',{method:'POST',body:{challenge_id:id,kind}});}
+  async recoveryChallenge(id,kind){return (await this.query('jtv_account_recovery',{select:'challenge_id',challenge_id:`eq.${id}`,kind:`eq.${kind}`,verified:'eq.false',expires_at:`gt.${new Date().toISOString()}`,limit:'1'}))[0];}
+  completeRecovery(id,value){return this.request(`jtv_account_recovery?challenge_id=eq.${encodeURIComponent(id)}`,{method:'PATCH',body:value});}
+  claimRecoveryTicket(value){return this.request('rpc/jtv_claim_password_recovery',{method:'POST',body:{p_hash:value}});}
   async jioConnection(id){return (await this.query('jtv_jio_connections',{select:'*',auth_user_id:`eq.${id}`,limit:'1'}))[0];}
   saveJioConnection(id,value){return this.request('jtv_jio_connections?on_conflict=auth_user_id',{method:'POST',body:{auth_user_id:id,...value},prefer:'resolution=merge-duplicates,return=representation'});}
   deleteJioConnection(id){return this.request(`jtv_jio_connections?auth_user_id=eq.${encodeURIComponent(id)}`,{method:'DELETE'});}
@@ -361,7 +406,10 @@ export function supabaseAuth(url,key) {
   }
   // Internal email identifiers allow ID/password login without a second SMS provider.
   const identityEmail=async phone=>'jio-'+(await hash(phone)).slice(0,40)+'@accounts.jtv.invalid';
-  return {updateAdminPassword:async(id,password)=>{
+  return {resetMemberPassword:async(id,password)=>{
+      const r=await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(id)}`,{method:'PUT',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({password}),signal:AbortSignal.timeout(15000)});
+      if(!r.ok)throw new HttpError(r.status===422||r.status===400?400:503,r.status===422||r.status===400?'Choose a different password with at least 8 characters. Verify your number again to retry.':'Password reset is unavailable. Please verify your number again to retry.');
+    },updateAdminPassword:async(id,password)=>{
       const r=await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(id)}`,{method:'PUT',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({password}),signal:AbortSignal.timeout(15000)});
       if(!r.ok)throw new HttpError(503,'Administrator sign-in is temporarily unavailable.');
     },phoneLogin:async(phone,password)=>call('token?grant_type=password',{email:await identityEmail(phone),password}),

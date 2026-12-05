@@ -26,7 +26,9 @@ export async function fixture() {
    if(token.startsWith('user-test-')){const id=token.slice('user-test-'.length);if(!tables.jtv_users.some(u=>u.auth_user_id===id))throw new HttpError(401,'Please sign in');return{id,email:'internal@example.invalid'};}
    return originalUser(token);
  };
- auth.phoneLogin=async(phone,password)=>{const u=tables.jtv_users.find(u=>u.jio_phone===phone);if(!u||password!=='local-preview')throw new HttpError(401,'ID or password is incorrect');return{access_token:'user-test-'+u.auth_user_id,expires_in:3600,user:{id:u.auth_user_id}};};
+ const accountPasswords=new Map();
+ auth.resetMemberPassword=async(id,password)=>accountPasswords.set(id,password);
+ auth.phoneLogin=async(phone,password)=>{const u=tables.jtv_users.find(u=>u.jio_phone===phone);if(!u||password!==(accountPasswords.get(u.auth_user_id)||'local-preview'))throw new HttpError(401,'ID or password is incorrect');const token=u.password_changed_at?'previewjwt.'+btoa(JSON.stringify({sub:u.auth_user_id,iat:Math.floor(Date.now()/1000)}))+'.local-signature':'user-test-'+u.auth_user_id;return{access_token:token,expires_in:3600,user:{id:u.auth_user_id}};};
  auth.createPhoneUser=async(phone,password)=>{if(password!=='local-preview')throw new HttpError(401,'Invalid test password');return{id:'auth-'+phone};};
  const enrollments=new Map();
  Object.assign(store,{
@@ -41,10 +43,17 @@ export async function fixture() {
  });
  const jioIdentity={send:async()=>{},verify:async(phone,otp)=>{if(otp!=='123456')throw new HttpError(401,'Invalid Jio code');return{ssoToken:'private-jio-'+phone,authToken:'private-jio-auth',refreshToken:'private-refresh',deviceId:'preview-device'};}};
  const connections=new Map();
+ const accountUser=auth.user;
+ auth.user=async token=>{if(token.startsWith('previewjwt.')){const id=JSON.parse(atob(token.split('.')[1])).sub;if(!tables.jtv_users.some(u=>u.auth_user_id===id))throw new HttpError(401,'Please sign in');return{id};}return accountUser(token);};
  store.jioConnection=async id=>connections.get(id);
  store.saveJioConnection=async(id,value)=>connections.set(id,{...connections.get(id),...value});
  store.deleteJioConnection=async id=>connections.delete(id);
  const jioCipher=createJioCipher('local-test-only-encryption-key');
  const epg=async()=>[{title:'Preview programme',description:'Local sample guide',startMs:Date.now()-60000,stopMs:Date.now()+3600000}];
- return {store,auth,tokens,plugin,alice,bob,shared,privateChannel,config,jioIdentity,enrollments,connections,jioCipher,epg};
+ const recoveries=new Map();
+ store.beginRecovery=async(id,kind)=>recoveries.set(id,{challenge_id:id,kind,verified:false,used:false,expires_at:new Date(Date.now()+600000).toISOString()});
+ store.recoveryChallenge=async(id,kind)=>{const r=recoveries.get(id);return r&&r.kind===kind&&!r.verified&&Date.parse(r.expires_at)>Date.now()?r:null;};
+ store.completeRecovery=async(id,value)=>Object.assign(recoveries.get(id),value);
+ store.claimRecoveryTicket=async value=>{const r=[...recoveries.values()].find(r=>r.ticket_hash===value&&r.kind==='password'&&r.verified&&!r.used&&Date.parse(r.expires_at)>Date.now());if(!r)return null;r.used=true;return r.auth_user_id;};
+ return {store,auth,tokens,plugin,alice,bob,shared,privateChannel,config,jioIdentity,enrollments,connections,jioCipher,epg,recoveries};
 }

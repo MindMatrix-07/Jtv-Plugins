@@ -3,6 +3,7 @@
   "framework": null,
   "outputDirectory": "public",
   "rewrites": [
+    {"source":"/recover","destination":"/recover.html"},
     {
       "source": "/api/:path*",
       "destination": "/api/handler?path=:path*"
@@ -17,6 +18,7 @@
     }
   ],
   "headers": [
+    {"source":"/recover","headers":[{"key":"Cache-Control","value":"no-store"}]},
     {
       "source": "/",
       "headers": [{"key":"Cache-Control","value":"no-store"}]
