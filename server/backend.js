@@ -13,9 +13,9 @@ export function metadata(c) {
   return { id:c.id, name:c.name, logoUrl:c.logo_url || '', category:c.category || 'Custom channels', language:c.language || 'English',
     channelNumber:c.channel_number || 0, tvNumber:c.tv_number || 0, jioChannelId:c.jio_channel_id || '', aspectRatio:c.aspect_ratio || '' };
 }
-const publicColumns = 'id,plugin_id,name,logo_url,category,language,channel_number,tv_number,jio_channel_id,aspect_ratio,audience,enabled,stream_format,created_at,updated_at';
+const publicColumns = 'id,plugin_id,name,logo_url,category,language,channel_number,tv_number,jio_channel_id,aspect_ratio,audience,enabled,stream_format,owner_user_id,created_at,updated_at';
 
-export function createBackend({ store, auth, jio = searchJio }) {
+export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioNumberVerification }) {
   async function admin(req) {
     const token = bearer(req); assert(token, 'Please sign in', 401);
     const user = await auth.user(token);
@@ -30,6 +30,55 @@ export function createBackend({ store, auth, jio = searchJio }) {
     assert(record?.enabled && record.user?.enabled && record.plugin?.enabled, 'Access key is not active', 401);
     assert(record.plugin.slug === slug, 'This key belongs to a different plugin', 403);
     return record;
+  }
+  async function member(req) {
+    const token=bearer(req); assert(token,'Please sign in',401);
+    const identity=await auth.user(token);
+    const profile=await store.memberByAuth(identity.id);
+    assert(profile?.enabled,'Account access is disabled',403);
+    return profile;
+  }
+  async function saveChannel(d, member=null) {
+    const old = d.id ? await store.channel(d.id) : null;
+    assert(!d.id || old, 'Channel not found', 404);
+    if(member) {
+      assert(!old || old.owner_user_id === member.id, 'Channel access denied',403);
+      const main = await store.mainPlugin();
+      d={...d,pluginId:main.id,audience:'users',userIds:[member.id]};
+    }
+          assert(text(d.name), 'Enter a channel name');
+          const plugin = await store.one('jtv_plugins',d.pluginId); assert(plugin, 'Choose a plugin');
+          const streamUrl = text(d.streamUrl,8192) || old?.stream_url;
+          assert(httpUrl(streamUrl), 'Enter a valid HTTP(S) stream URL');
+          const logo = text(d.logoUrl,8192); assert(!logo || httpUrl(logo), 'Enter a valid logo URL');
+          assert(['all','users'].includes(d.audience), 'Choose an audience');
+          const userIds = [...new Set(Array.isArray(d.userIds) ? d.userIds.filter(x => typeof x === 'string') : [])];
+          assert(d.audience !== 'users' || userIds.length > 0, 'Select at least one user');
+          const headers = d.streamHeaders === undefined ? (old?.stream_headers || {}) : d.streamHeaders;
+          assert(headers && typeof headers === 'object' && !Array.isArray(headers), 'Headers must be a JSON object');
+          for (const [k,v] of Object.entries(headers)) assert(/^[A-Za-z0-9_-]+$/.test(k) && typeof v === 'string' && !/[\r\n]/.test(v) && !['host','connection','content-length'].includes(k.toLowerCase()), 'Invalid stream header');
+          const format = d.streamFormat || old?.stream_format || 'hls'; assert(['hls','dash'].includes(format), 'Choose HLS or DASH');
+          const jioId = text(String(d.jioChannelId || '')); assert(!jioId || /^[1-9]\d*$/.test(jioId), 'Invalid Jio EPG ID');
+          const c = {id:old?.id || '',plugin_id:plugin.id,name:text(d.name),logo_url:logo,category:text(d.category) || 'Custom channels',
+            language:text(d.language) || 'English',channel_number:number(d.channelNumber),tv_number:number(d.tvNumber),
+            jio_channel_id:jioId,aspect_ratio:text(d.aspectRatio,30),audience:d.audience,enabled:d.enabled !== false,
+            stream_url:streamUrl,stream_format:format,stream_headers:headers,owner_user_id:member?.id || old?.owner_user_id || null};
+          const id = await store.saveChannel(c,d.audience==='users'?userIds:[]);
+    return {id};
+  }
+  async function accountResult(profile,password,forApp) {
+    assert(profile?.enabled,'Account access is disabled',403);
+    const session=await auth.phoneLogin(profile.jio_phone,password);
+    assert(session.user?.id===profile.auth_user_id,'ID or password is incorrect',401);
+    const result={accessToken:session.access_token,expiresIn:session.expires_in||3600,
+      profile:{id:profile.id,publicId:profile.public_id,phone:profile.jio_phone,name:profile.name}};
+    if(forApp){
+      const plugin=await store.mainPlugin();assert(plugin?.enabled,'Main plugin is unavailable',503);
+      const token='jtv_'+btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+      await store.insert('jtv_keys',{plugin_id:plugin.id,user_id:profile.id,key_hash:await hash(token),key_prefix:token.slice(0,12),enabled:true});
+      result.pluginAccessKey=token;result.pluginSlug=plugin.slug;
+    }
+    return result;
   }
   return async req => {
     try {
@@ -55,6 +104,56 @@ export function createBackend({ store, auth, jio = searchJio }) {
         const session = await auth.login(settings.admin_email, data.password);
         await store.initialize();
         return json({ accessToken:session.access_token, email:settings.admin_email, expiresIn:session.expires_in || 3600 });
+      }
+      if(path==='/account/jio/send' && req.method==='POST') {
+        const d=await body(req), phone=normalizeJioPhone(d.phone);
+        const challengeId=await store.beginEnrollment(phone);
+        assert(challengeId,'Please wait before requesting another code. Try again in a minute.',429);
+        await jioIdentity.send(phone);
+        return json({challengeId,message:'Enter the code sent to your Jio number.'});
+      }
+      if(path==='/account/jio/register' && req.method==='POST') {
+        const d=await body(req);
+        assert(typeof d.password==='string' && d.password.length>=8,'Use at least 8 characters for your password');
+        assert(typeof d.challengeId==='string' && /^[0-9a-f-]{36}$/i.test(d.challengeId),'Invalid verification request');
+        assert(/^\d{6}$/.test(d.otp||''),'Enter the six-digit Jio code');
+        const phone=await store.attemptEnrollment(d.challengeId);
+        assert(phone,'Code expired or too many attempts. Request a new code.',401);
+        await jioIdentity.verify(phone,d.otp);
+        assert(await store.consumeEnrollment(d.challengeId),'This verification has already been used.',409);
+        let profile=await store.memberByPhone(phone);
+        if(!profile){
+          const identity=await auth.createPhoneUser(phone,d.password);
+          const publicId='JTV-'+[...crypto.getRandomValues(new Uint8Array(6))].map(b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
+          try{ profile=await store.insert('jtv_users',{name:'Jio user '+phone.slice(-4),jio_phone:phone,public_id:publicId,auth_user_id:identity.id,enabled:true}); }
+          catch(e){profile=await store.memberByPhone(phone);if(!profile)throw e;}
+        }
+        try{return json(await accountResult(profile,d.password,d.forApp===true));}
+        catch(e){if(e.status===401)return json({error:'This number already has an account. Sign in with its existing password.',publicId:profile.public_id},409);throw e;}
+      }
+      if(path==='/account/login' && req.method==='POST') {
+        const d=await body(req), publicId=text(d.id,30).toUpperCase();
+        assert(/^JTV-[A-F0-9]{12}$/.test(publicId) && typeof d.password==='string','ID or password is incorrect',401);
+        const profile=await store.memberByPublicId(publicId);
+        assert(profile,'ID or password is incorrect',401);
+        return json(await accountResult(profile,d.password,d.forApp===true));
+      }
+      if(path.startsWith('/account/')){
+        const current=await member(req);
+        if(path==='/account/session' && req.method==='GET')return json({profile:{id:current.id,publicId:current.public_id,phone:current.jio_phone,name:current.name}});
+        if(path==='/account/state' && req.method==='GET'){
+          const [plugin,channels]=await Promise.all([store.mainPlugin(),store.ownedChannels(current.id)]);
+          return json({role:'user',profile:{publicId:current.public_id,phone:current.jio_phone,name:current.name},plugins:plugin?[plugin]:[],users:[],keys:[],
+            channels:channels.map(c=>({...metadata(c),pluginId:c.plugin_id,audience:'users',enabled:c.enabled,streamFormat:c.stream_format,userIds:[current.id]}))});
+        }
+        if(path==='/account/jio' && req.method==='GET')return json({channels:await jio(u.searchParams.get('q')||'')});
+        if(path==='/account/channels' && req.method==='POST')return json(await saveChannel(await body(req),current));
+        const own=path.match(/^\/account\/channels\/([a-f0-9-]+)$/i);
+        if(own && req.method==='DELETE'){
+          const c=await store.channel(own[1]);assert(c?.owner_user_id===current.id,'Channel access denied',403);
+          await store.remove('jtv_channels',c.id);return json({ok:true});
+        }
+        throw new HttpError(404,'Not found');
       }
       const match = path.match(/^\/plugin\/([a-z0-9-]+)\/(manifest|channels|play)$/);
       if (match) {
@@ -84,7 +183,7 @@ export function createBackend({ store, auth, jio = searchJio }) {
           const [plugins,users,channels,keys,assignments] = await Promise.all([
             store.list('jtv_plugins'), store.list('jtv_users'), store.list('jtv_channels',publicColumns),
             store.list('jtv_keys','id,user_id,plugin_id,key_prefix,enabled,created_at'), store.list('jtv_assignments')]);
-          return json({plugins,users,channels:channels.map(c=>({...metadata(c),pluginId:c.plugin_id,audience:c.audience,enabled:c.enabled,streamFormat:c.stream_format,
+          return json({role:'admin',plugins,users,channels:channels.map(c=>({...metadata(c),pluginId:c.plugin_id,audience:c.audience,enabled:c.enabled,streamFormat:c.stream_format,ownerUserId:c.owner_user_id,
             userIds:assignments.filter(a=>a.channel_id===c.id).map(a=>a.user_id)})),keys});
         }
         if (path === '/admin/jio' && req.method === 'GET') return json({channels:await jio(u.searchParams.get('q') || '')});
@@ -118,27 +217,12 @@ export function createBackend({ store, auth, jio = searchJio }) {
           return json({id:saved.id,enabled:saved.enabled});
         }
         if (path === '/admin/channels' && req.method === 'POST') {
-          const d = await body(req), old = d.id ? await store.channel(d.id) : null;
-          assert(!d.id || old, 'Channel not found', 404);
-          assert(text(d.name), 'Enter a channel name');
-          const plugin = await store.one('jtv_plugins',d.pluginId); assert(plugin, 'Choose a plugin');
-          const streamUrl = text(d.streamUrl,8192) || old?.stream_url;
-          assert(httpUrl(streamUrl), 'Enter a valid HTTP(S) stream URL');
-          const logo = text(d.logoUrl,8192); assert(!logo || httpUrl(logo), 'Enter a valid logo URL');
-          assert(['all','users'].includes(d.audience), 'Choose an audience');
-          const userIds = [...new Set(Array.isArray(d.userIds) ? d.userIds.filter(x => typeof x === 'string') : [])];
-          assert(d.audience !== 'users' || userIds.length > 0, 'Select at least one user');
-          const headers = d.streamHeaders === undefined ? (old?.stream_headers || {}) : d.streamHeaders;
-          assert(headers && typeof headers === 'object' && !Array.isArray(headers), 'Headers must be a JSON object');
-          for (const [k,v] of Object.entries(headers)) assert(/^[A-Za-z0-9_-]+$/.test(k) && typeof v === 'string' && !/[\r\n]/.test(v) && !['host','connection','content-length'].includes(k.toLowerCase()), 'Invalid stream header');
-          const format = d.streamFormat || old?.stream_format || 'hls'; assert(['hls','dash'].includes(format), 'Choose HLS or DASH');
-          const jioId = text(String(d.jioChannelId || '')); assert(!jioId || /^[1-9]\d*$/.test(jioId), 'Invalid Jio EPG ID');
-          const c = {id:old?.id || '',plugin_id:plugin.id,name:text(d.name),logo_url:logo,category:text(d.category) || 'Custom channels',
-            language:text(d.language) || 'English',channel_number:number(d.channelNumber),tv_number:number(d.tvNumber),
-            jio_channel_id:jioId,aspect_ratio:text(d.aspectRatio,30),audience:d.audience,enabled:d.enabled !== false,
-            stream_url:streamUrl,stream_format:format,stream_headers:headers};
-          const id = await store.saveChannel(c,d.audience==='users'?userIds:[]);
-          return json({id}); // never echo stream URLs or headers back into the admin list
+          return json(await saveChannel(await body(req)));
+        }
+        const review=path.match(/^\/admin\/channels\/([a-f0-9-]+)\/review$/i);
+        if(review && req.method==='GET'){
+          const c=await store.channel(review[1]);assert(c,'Channel not found',404);
+          return json({id:c.id,name:c.name,streamUrl:c.stream_url,headers:c.stream_headers||{},ownerUserId:c.owner_user_id||null});
         }
         const channelAction = path.match(/^\/admin\/channels\/([a-f0-9-]+)$/i);
         if (channelAction && req.method === 'DELETE') { await store.remove('jtv_channels',channelAction[1]); return json({ok:true}); }
@@ -161,6 +245,14 @@ export class SupabaseStore {
     return value;
   }
   query(table,params={}) { return this.request(`${table}?${new URLSearchParams(params)}`); }
+  async memberByAuth(id){return (await this.query('jtv_users',{select:'*',auth_user_id:`eq.${id}`,limit:'1'}))[0];}
+  async memberByPhone(phone){return (await this.query('jtv_users',{select:'*',jio_phone:`eq.${phone}`,limit:'1'}))[0];}
+  async memberByPublicId(id){return (await this.query('jtv_users',{select:'*',public_id:`eq.${id}`,limit:'1'}))[0];}
+  async mainPlugin(){return (await this.query('jtv_plugins',{select:'*',slug:'eq.jtv-channels',limit:'1'}))[0];}
+  ownedChannels(id){return this.all('jtv_channels',{select:publicColumns,owner_user_id:`eq.${id}`,order:'created_at.desc'});}
+  beginEnrollment(phone){return this.request('rpc/jtv_begin_enrollment',{method:'POST',body:{p_phone:phone}});}
+  attemptEnrollment(id){return this.request('rpc/jtv_attempt_enrollment',{method:'POST',body:{p_id:id}});}
+  consumeEnrollment(id){return this.request('rpc/jtv_consume_enrollment',{method:'POST',body:{p_id:id}});}
   async settings() { const rows=await this.query('jtv_settings',{select:'admin_email,bootstrap_hash,admin_initialized',singleton:'eq.true'}); assert(rows[0],'Portal setup is unavailable',503); return rows[0]; }
   async initialize() { return this.request('jtv_settings?singleton=eq.true',{method:'PATCH',body:{admin_initialized:true}}); }
   async all(table,params={}) {
@@ -190,7 +282,14 @@ export function supabaseAuth(url,key) {
     if(!r.ok) throw new HttpError(401,'Email or password is incorrect');
     return r.json();
   }
-  return {login:(email,password)=>call('token?grant_type=password',{email,password}),user:token=>call('user',undefined,token),
+  // Internal email identifiers allow ID/password login without a second SMS provider.
+  const identityEmail=async phone=>'jio-'+(await hash(phone)).slice(0,40)+'@accounts.jtv.invalid';
+  return {phoneLogin:async(phone,password)=>call('token?grant_type=password',{email:await identityEmail(phone),password}),
+    createPhoneUser:async(phone,password)=>{
+      const r=await fetch(`${url}/auth/v1/admin/users`,{method:'POST',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({email:await identityEmail(phone),password,email_confirm:true}),signal:AbortSignal.timeout(15000)});
+      if(r.ok)return r.json();
+      const session=await call('token?grant_type=password',{email:await identityEmail(phone),password});return session.user;
+    },login:(email,password)=>call('token?grant_type=password',{email,password}),user:token=>call('user',undefined,token),
     createAdmin:async(email,password)=>{
       // If the account already exists, its existing password must authenticate; it is never reset here.
       const r=await fetch(`${url}/auth/v1/admin/users`,{method:'POST',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({email,password,email_confirm:true}),signal:AbortSignal.timeout(15000)});
@@ -213,3 +312,15 @@ export async function searchJio(query) {
   }
   return jioCache.channels.filter(c=>c.name.toLowerCase().includes(query)).sort((a,b)=>(a.name.toLowerCase()!==query)-(b.name.toLowerCase()!==query)).slice(0,12);
 }
+
+export function normalizeJioPhone(value){
+  let digits=String(value||'').replace(/[^0-9]/g,'');if(digits.length===12&&digits.startsWith('91'))digits=digits.slice(2);
+  assert(/^[6-9][0-9]{9}$/.test(digits),'Sign in with a valid Jio mobile number');return '+91'+digits;
+}
+export const jioNumberVerification={
+  async request(action,phone,otp){
+    const r=await fetch('https://jiotvapi.media.jio.com/userservice/apis/v1/loginotp/'+action,{method:'POST',headers:{'Content-Type':'application/json','User-Agent':'okhttp/4.12.0',os:'android',devicetype:'phone',appname:'RJIL_JioTV'},body:JSON.stringify({number:btoa(phone),...(otp?{otp,deviceInfo:{consumptionDeviceName:'JTV',info:{type:'android',platform:{name:'android'},androidId:crypto.randomUUID()}}}:{})}),signal:AbortSignal.timeout(15000)});
+    if(!r.ok)throw new HttpError(action==='send'?502:401,action==='send'?'Jio could not send the code. Please retry later.':'Jio did not accept this code.');
+    if(action==='verify'){const d=await r.json();assert(typeof d.ssoToken==='string'&&d.ssoToken.length>0,'Jio did not verify this number',401);}
+  },send(phone){return this.request('send',phone);},verify(phone,otp){return this.request('verify',phone,otp);}
+};

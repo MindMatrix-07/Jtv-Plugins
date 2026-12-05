@@ -1,3 +1,29 @@
+# Jio-linked personal channel accounts
+
+The public website now accepts the account ID and password created in the Android app. The main JTV Channels plugin is built into app 2.0.40-custom and newer; ordinary users do not copy plugin URLs or access keys.
+
+1. Sign in to Jio in the Android app with your own number.
+2. Open Custom channels > Main channel plugin > Create my channel account.
+3. Verify the prefilled Jio number with one code and choose a password. The app displays a stable JTV-... ID and connects the main plugin automatically.
+4. Sign in on the public website using that ID and password to manage your own channels.
+5. The app receives the user's channels plus any admin-shared/assigned channels when it refreshes.
+
+The website defaults to user sign-in. Administrator sign in opens the existing admin workspace, where Review links reveals source URLs and headers for any channel. Users cannot inspect another user's sources or assign themselves global access.
+
+## Identity and ownership
+
+A phone number sent by a client is not trusted as proof. Account creation requires successful server-side verification of a Jio OTP with a time-limited, rate-limited challenge. The app prefills the number from its Jio phone sign-in. Shared server-login credentials cannot establish a personal phone identity; those users must first sign in with their own Jio number. Jio tokens are only handled transiently during verification and are never saved to the account database.
+
+Supabase Auth handles password hashing and sessions. An internal, deterministic email identifier derived from the verified phone is used solely for Auth's password grant; it is not a contact address and no email is sent. The real Jio number, public account ID and Auth user UUID are mapped in the private jtv_users table. Passwords and OTP values are not stored in application tables or APK preferences. Existing IDs are retained for an already registered phone. Existing accounts are not silently password-reset by registration.
+
+Per-user channel writes force the main plugin, owner UUID and private audience on the server, regardless of client-supplied ownership or audience fields. Admin edits preserve ownership. Table and RPC access remain revoked from anon/authenticated roles; the authenticated backend applies ownership checks using the Auth user UUID, not user-editable JWT metadata. New identity/ownership lookups are indexed.
+
+Account routes: POST /api/account/jio/send; POST /api/account/jio/register; POST /api/account/login; GET /api/account/session; GET /api/account/state; POST /api/account/channels; DELETE /api/account/channels/:id. Browser sessions use a separate HttpOnly user cookie. Native sign-in receives an encrypted-at-rest plugin credential in the app; browsers do not receive that credential. Admin review: GET /api/admin/channels/:id/review.
+
+Validation: tests use a simulated Jio verifier and never send real codes. Initial live Jio OTP delivery and physical TV signup need to be checked by the account owner. Supabase's advisor currently reports that project-level leaked-password checking is disabled; this can be configured in Auth settings. See https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection .
+
+---
+
 # JTV Plugins control room
 
 Vercel admin portal and compatible channel-provider API for the MindMatrix JTV Android app (2.0.39-custom and newer).

@@ -18,5 +18,27 @@ export async function fixture() {
  remove:async(table,id)=>{tables[table]=tables[table].filter(x=>x.id!==id);},
  saveChannel:async(c,ids)=>{const row={...c,id:c.id||crypto.randomUUID()};tables.jtv_channels=tables.jtv_channels.filter(x=>x.id!==row.id).concat(row);tables.jtv_assignments=tables.jtv_assignments.filter(a=>a.channel_id!==row.id).concat(ids.map(id=>({channel_id:row.id,user_id:id})));return row.id;}};
  const auth={user:async token=>{if(token!=='admin-test-jwt')throw new HttpError(401,'Please sign in');return{email:config.admin_email};},login:async(email,password)=>{if(email!==config.admin_email||password!=='local-preview')throw new HttpError(401,'Email or password is incorrect');return{access_token:'admin-test-jwt',user:{email},expires_in:3600};},createAdmin:async()=>{}};
- return {store,auth,tokens,plugin,alice,bob,shared,privateChannel,config};
+ Object.assign(alice,{public_id:'JTV-ABCDEF123456',jio_phone:'+919876543210',auth_user_id:'auth-alice'});
+ Object.assign(bob,{public_id:'JTV-123456ABCDEF',jio_phone:'+919876543211',auth_user_id:'auth-bob'});
+ privateChannel.owner_user_id=alice.id;
+ const originalUser=auth.user;
+ auth.user=async token=>{
+   if(token.startsWith('user-test-')){const id=token.slice('user-test-'.length);if(!tables.jtv_users.some(u=>u.auth_user_id===id))throw new HttpError(401,'Please sign in');return{id,email:'internal@example.invalid'};}
+   return originalUser(token);
+ };
+ auth.phoneLogin=async(phone,password)=>{const u=tables.jtv_users.find(u=>u.jio_phone===phone);if(!u||password!=='local-preview')throw new HttpError(401,'ID or password is incorrect');return{access_token:'user-test-'+u.auth_user_id,expires_in:3600,user:{id:u.auth_user_id}};};
+ auth.createPhoneUser=async(phone,password)=>{if(password!=='local-preview')throw new HttpError(401,'Invalid test password');return{id:'auth-'+phone};};
+ const enrollments=new Map();
+ Object.assign(store,{
+ mainPlugin:async()=>plugin,
+ memberByAuth:async id=>tables.jtv_users.find(u=>u.auth_user_id===id),
+ memberByPhone:async phone=>tables.jtv_users.find(u=>u.jio_phone===phone),
+ memberByPublicId:async id=>tables.jtv_users.find(u=>u.public_id===id),
+ ownedChannels:async id=>tables.jtv_channels.filter(c=>c.owner_user_id===id),
+ beginEnrollment:async phone=>{const id=crypto.randomUUID();enrollments.set(id,{phone,attempts:0,consumed:false});return id;},
+ attemptEnrollment:async id=>{const e=enrollments.get(id);if(!e||e.consumed||e.attempts>=5)return null;e.attempts++;return e.phone;},
+ consumeEnrollment:async id=>{const e=enrollments.get(id);if(!e||e.consumed)return false;e.consumed=true;return true;}
+ });
+ const jioIdentity={send:async()=>{},verify:async(phone,otp)=>{if(otp!=='123456')throw new HttpError(401,'Invalid Jio code');}};
+ return {store,auth,tokens,plugin,alice,bob,shared,privateChannel,config,jioIdentity,enrollments};
 }
