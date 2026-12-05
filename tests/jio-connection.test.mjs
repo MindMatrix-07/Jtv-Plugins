@@ -13,9 +13,10 @@ async function make(){
  return {...f,requests,call,connect};
 }
 test('Jio connection is encrypted, account scoped, and used by lookup and guide',async()=>{
- const f=await make();assert.equal((await f.call('jio?q=Asianet')).status,428);
+ const f=await make();assert.equal((await f.call('jio?q=Asianet')).status,428);assert.equal((await f.call('jio/source')).status,428);
  assert.equal((await f.connect()).status,200);
  const connection=await f.call('jio/connection');assert.equal(connection.data.connected,true);assert.ok(!JSON.stringify(connection).includes('private-jio'));
+ const source=await f.call('jio/source');assert.equal(source.status,200);assert.deepEqual(source.data,{ready:true,source:'jio-public-cdn'});
  const saved=f.connections.get(f.alice.auth_user_id);assert.ok(!JSON.stringify(saved).includes('private-jio'));assert.ok(saved.encrypted_session);
  assert.equal((await f.call('jio/connection','bob')).data.connected,false);
  assert.equal((await f.call('jio?q=Asianet','bob')).status,428);

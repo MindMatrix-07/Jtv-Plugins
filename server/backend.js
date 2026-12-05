@@ -84,15 +84,16 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
       await rememberJio(identityId,phone,session);
       return json({connected:true,phone:'+91 ••••••'+phone.slice(-4)});
     }
+    if(path.endsWith('/jio/source') && req.method==='GET'){
+      await connectedJio(identityId);return json({ready:true,source:'jio-public-cdn'});
+    }
     if(path.endsWith('/jio/epg') && req.method==='GET'){
       const id=u.searchParams.get('channelId')||'';assert(/^[1-9]\d{0,9}$/.test(id),'Choose a valid Jio channel');
       const session=await connectedJio(identityId);
-      if(req.headers.get('x-jtv-jio-relay')==='vercel'){assert(adminEnvProofHash,'Jio relay is not configured.',503);await adminProof(req);return json({jioSession:session});}
       return json({channelId:id,programs:await epg(id,session)});
     }
     if(path.endsWith('/jio') && req.method==='GET'){
       const session=await connectedJio(identityId);
-      if(req.headers.get('x-jtv-jio-relay')==='vercel'){assert(adminEnvProofHash,'Jio relay is not configured.',503);await adminProof(req);return json({jioSession:session});}
       return json({channels:await jio(u.searchParams.get('q')||'',session)});
     }
     throw new HttpError(404,'Not found');
