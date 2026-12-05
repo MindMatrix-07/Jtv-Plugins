@@ -26,6 +26,12 @@ Validation: tests use a simulated Jio verifier and never send real codes. Initia
 
 # JTV Plugins control room
 
+The public `/` page is for user ID/password sign-in. Administrators sign in separately at `/admin`.
+
+Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `ADMIN_AUTH_SECRET` in Vercel's production environment settings. Store the password and proof as secrets; never put them in public assets or Git. Redeploy after changing them. `.env.example` contains placeholders only.
+
+The proxy checks the environment password and signs its HttpOnly admin cookie. Changing that password invalidates existing admin cookies. The backend requires a private proxy proof whose SHA-256 hash is configured in `server/index.ts`, along with the fixed Supabase admin user UUID. If rotating `ADMIN_AUTH_SECRET`, update that hash and deploy the backend too. The first successful login synchronizes the configured admin's Supabase Auth password with the environment password. Direct backend login without the proof is rejected, and legacy admin setup is disabled.
+
 Vercel admin portal and compatible channel-provider API for the MindMatrix JTV Android app (2.0.39-custom and newer).
 
 - Create plugins and copy their install URLs.

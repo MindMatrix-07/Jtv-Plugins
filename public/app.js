@@ -1,9 +1,11 @@
 const $ = s => document.querySelector(s);
 function E(tag,attrs={},...children){const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(k==='class')e.className=v;else if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else if(v!==undefined&&v!==null){if(k in e)e[k]=v;else e.setAttribute(k,String(v));}}for(const c of children.flat())if(c!==null&&c!==undefined)e.append(c instanceof Node?c:document.createTextNode(String(c)));return e;}
 const button=(label,action,style='secondary')=>E('button',{type:'button',class:style,onclick:action},label);
-let role='user',profile=null;
+const adminPage=/^\/admin(?:\/|$)/.test(location.pathname);
+let role=adminPage?'admin':'user',profile=null;
 const area=()=>role==='admin'?'/admin':'/account';
 let data={plugins:[],users:[],channels:[],keys:[]},view='channels',pluginId='',search='',audience='',submitHandler,setupToken=new URLSearchParams(location.hash.slice(1)).get('setup')||'';
+if(setupToken&&!adminPage)location.replace('/admin'+location.hash);
 if(setupToken)role='admin';
 if(setupToken)history.replaceState(null,'',location.pathname+location.search);
 async function api(path,{method='GET',body}={}){const r=await fetch('/api'+path,{method,credentials:'same-origin',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const d=await r.json().catch(()=>({error:'Invalid service response'}));if(!r.ok){if(r.status===401&&!['/admin/login','/admin/session','/account/login','/account/session'].includes(path))showLogin('Your session expired. Sign in again.');throw new Error(d.error||'Request failed');}return d;}
@@ -18,6 +20,7 @@ const userName=id=>{const u=data.users.find(u=>u.id===id);return u?(u.public_id?
 function showLogin(message=''){ if(!setupToken)authMode(role);$('#workspace').hidden=true;$('#auth-screen').hidden=false;$('#auth-error').textContent=message; }
 async function loadState(){data=await api(area()+'/state');if(pluginId&&!data.plugins.some(p=>p.id===pluginId))pluginId='';render();}
 async function enter(identity,kind='user'){
+ if((kind==='admin')!==adminPage){location.assign(kind==='admin'?'/admin':'/');return;}
  role=kind;profile=identity.profile||null;view='channels';
  $('#auth-screen').hidden=true;$('#workspace').hidden=false;
  $('#admin-email').textContent=kind==='admin'?identity.email:profile?.publicId||'';
@@ -86,17 +89,17 @@ $('#editor').addEventListener('cancel',()=>{submitHandler=null;$('#editor-form')
 $('#editor-form').addEventListener('submit',async e=>{e.preventDefault();if(!submitHandler)return;const save=submitHandler;$('#dialog-error').textContent='';$('#dialog-submit').disabled=true;try{const result=await save(formValues());if(result!==false){closeDialog();await loadState();}}catch(err){$('#dialog-error').textContent=err.message;}finally{$('#dialog-submit').disabled=false;}});
 document.querySelectorAll('[data-sign-out]').forEach(n=>n.addEventListener('click',async()=>{try{await api(area()+'/logout',{method:'POST',body:{}});}finally{showLogin();data={plugins:[],users:[],channels:[],keys:[]};}}));
 function authMode(kind){
+ kind=adminPage?'admin':'user';
  role=kind;setupToken='';
- $('#email-label').hidden=false;$('#login-email').required=true;$('#confirm-label').hidden=true;$('#confirm-password').required=false;$('#login-password').minLength=0;$('#login-password').autocomplete='current-password';$('#admin-mode').hidden=false;
+ $('#email-label').hidden=false;$('#login-email').required=true;$('#confirm-label').hidden=true;$('#confirm-password').required=false;$('#login-password').minLength=0;$('#login-password').autocomplete='current-password';
  $('#auth-title').textContent=kind==='admin'?'Admin sign in.':'Your channels. Your space.';
  $('#auth-description').textContent=kind==='admin'?'Sign in to review and manage the whole workspace.':'Use the ID and password you created in the JTV app.';
  $('#email-label').firstChild.textContent=kind==='admin'?'Admin email':'Your account ID';
  $('#login-email').type=kind==='admin'?'email':'text';$('#login-email').placeholder=kind==='admin'?'you@example.com':'JTV-…';
  $('#login-email').value='';$('#login-password').value='';$('#auth-error').textContent='';
- $('#login-button').textContent='Sign in';$('#admin-mode').textContent=kind==='admin'?'User sign in':'Administrator sign in';
+ $('#login-button').textContent='Sign in';
  $('#service-status').textContent=kind==='admin'?'Administrator access only.':'New here? Open Custom channels in the app and create your account.';
 }
-$('#admin-mode').addEventListener('click',()=>authMode(role==='admin'?'user':'admin'));
 $('#auth-form').addEventListener('submit',async e=>{e.preventDefault();$('#auth-error').textContent='';$('#login-button').disabled=true;try{
  if(setupToken&&$('#login-password').value!==$('#confirm-password').value)throw new Error('The passwords do not match.');
  const kind=role;
@@ -104,15 +107,18 @@ $('#auth-form').addEventListener('submit',async e=>{e.preventDefault();$('#auth-
  setupToken='';$('#login-password').value='';$('#confirm-password').value='';await enter(result,kind);
  }catch(err){$('#auth-error').textContent=err.message;}finally{$('#login-button').disabled=false;}});
 async function start(){try{
+ if(setupToken&&!adminPage)return;
+ document.title=adminPage?'JTV · Admin portal':'JTV · My channels';
+ $('.brand').href=adminPage?'/admin':'/';
+ if(!setupToken)authMode(adminPage?'admin':'user');
  const status=await api('/status');
  if(setupToken&&!status.initialized){
  role='admin';$('#auth-title').textContent='Make it yours.';$('#auth-description').textContent='Set a password for the approved administrator account.';
  $('#email-label').hidden=true;$('#login-email').required=false;$('#confirm-label').hidden=false;$('#confirm-password').required=true;
- $('#login-password').minLength=12;$('#login-password').autocomplete='new-password';$('#login-button').textContent='Create admin password';$('#admin-mode').hidden=true;
+ $('#login-password').minLength=12;$('#login-password').autocomplete='new-password';$('#login-button').textContent='Create admin password';
  }else{
- authMode('user');
- try{const session=await api('/account/session');await enter(session,'user');}
- catch{try{const session=await api('/admin/session');await enter(session,'admin');}catch{}}
+ authMode(adminPage?'admin':'user');
+ try{const session=await api(adminPage?'/admin/session':'/account/session');await enter(session,adminPage?'admin':'user');}catch{}
  }
  }catch{$('#service-status').textContent='The workspace is not reachable yet. Please retry in a moment.';}}
 start();

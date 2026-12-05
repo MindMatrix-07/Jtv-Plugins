@@ -15,12 +15,20 @@ export function metadata(c) {
 }
 const publicColumns = 'id,plugin_id,name,logo_url,category,language,channel_number,tv_number,jio_channel_id,aspect_ratio,audience,enabled,stream_format,owner_user_id,created_at,updated_at';
 
-export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioNumberVerification }) {
+export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioNumberVerification,
+  adminEnvProofHash = '', adminAuthUserId = '' }) {
+  async function adminProof(req) {
+    if(!adminEnvProofHash)return;
+    const proof=req.headers.get('x-jtv-admin-proof') || '';
+    assert(proof.length>20 && await hash(proof)===adminEnvProofHash,'Use the administrator portal to sign in.',403);
+  }
   async function admin(req) {
+    await adminProof(req);
     const token = bearer(req); assert(token, 'Please sign in', 401);
     const user = await auth.user(token);
     const settings = await store.settings();
     assert(user?.email?.toLowerCase() === settings.admin_email.toLowerCase(), 'Admin access required', 403);
+    if(adminAuthUserId)assert(user.id===adminAuthUserId,'Admin access required',403);
     return user;
   }
   async function identify(req, slug) {
@@ -91,12 +99,22 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
       if (path === '/admin/login' && req.method === 'POST') {
         const data = await body(req), settings = await store.settings();
         assert(text(data.email).toLowerCase() === settings.admin_email.toLowerCase(), 'Email or password is incorrect', 401);
-        const session = await auth.login(data.email, data.password);
+        await adminProof(req);
+        let session;
+        try{session=await auth.login(data.email,data.password);}
+        catch(error){
+          // Only the trusted Vercel proxy can synchronize the Auth verifier to its environment password.
+          if(!adminEnvProofHash || !adminAuthUserId || error.status!==401)throw error;
+          await auth.updateAdminPassword(adminAuthUserId,data.password);
+          session=await auth.login(data.email,data.password);
+        }
+        if(adminAuthUserId)assert(session?.user?.id===adminAuthUserId,'Admin access required',403);
         assert(session?.user?.email?.toLowerCase() === settings.admin_email.toLowerCase(), 'Email or password is incorrect', 401);
         if (!settings.admin_initialized) await store.initialize();
         return json({ accessToken:session.access_token, email:session.user.email, expiresIn:session.expires_in || 3600 });
       }
       if (path === '/admin/setup' && req.method === 'POST') {
+        assert(!adminEnvProofHash,'The administrator password is managed in server environment settings.',410);
         const data = await body(req), settings = await store.settings();
         assert(!settings.admin_initialized, 'Admin setup is already complete', 409);
         assert(typeof data.setupToken === 'string' && (await hash(data.setupToken)) === settings.bootstrap_hash, 'Invalid setup link', 403);
@@ -286,7 +304,10 @@ export function supabaseAuth(url,key) {
   }
   // Internal email identifiers allow ID/password login without a second SMS provider.
   const identityEmail=async phone=>'jio-'+(await hash(phone)).slice(0,40)+'@accounts.jtv.invalid';
-  return {phoneLogin:async(phone,password)=>call('token?grant_type=password',{email:await identityEmail(phone),password}),
+  return {updateAdminPassword:async(id,password)=>{
+      const r=await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(id)}`,{method:'PUT',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({password}),signal:AbortSignal.timeout(15000)});
+      if(!r.ok)throw new HttpError(503,'Administrator sign-in is temporarily unavailable.');
+    },phoneLogin:async(phone,password)=>call('token?grant_type=password',{email:await identityEmail(phone),password}),
     createPhoneUser:async(phone,password)=>{
       const r=await fetch(`${url}/auth/v1/admin/users`,{method:'POST',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({email:await identityEmail(phone),password,email_confirm:true}),signal:AbortSignal.timeout(15000)});
       if(r.ok){const data=await r.json();const user=data.user||data;assert(typeof user.id==='string','Could not create the account. Please retry.',503);return user;}

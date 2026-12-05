@@ -6,6 +6,14 @@
     {
       "source": "/api/:path*",
       "destination": "/api/handler?path=:path*"
+    },
+    {
+      "source": "/admin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "/index.html"
     }
   ],
   "headers": [
