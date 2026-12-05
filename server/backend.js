@@ -125,6 +125,7 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
         let profile=await store.memberByPhone(phone);
         if(!profile){
           const identity=await auth.createPhoneUser(phone,d.password);
+          assert(typeof identity?.id==='string','Could not create the account. Please retry.',503);
           const publicId='JTV-'+[...crypto.getRandomValues(new Uint8Array(6))].map(b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
           try{ profile=await store.insert('jtv_users',{name:'Jio user '+phone.slice(-4),jio_phone:phone,public_id:publicId,auth_user_id:identity.id,enabled:true}); }
           catch(e){profile=await store.memberByPhone(phone);if(!profile)throw e;}
@@ -288,7 +289,7 @@ export function supabaseAuth(url,key) {
   return {phoneLogin:async(phone,password)=>call('token?grant_type=password',{email:await identityEmail(phone),password}),
     createPhoneUser:async(phone,password)=>{
       const r=await fetch(`${url}/auth/v1/admin/users`,{method:'POST',headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({email:await identityEmail(phone),password,email_confirm:true}),signal:AbortSignal.timeout(15000)});
-      if(r.ok)return r.json();
+      if(r.ok){const data=await r.json();const user=data.user||data;assert(typeof user.id==='string','Could not create the account. Please retry.',503);return user;}
       const session=await call('token?grant_type=password',{email:await identityEmail(phone),password});return session.user;
     },login:(email,password)=>call('token?grant_type=password',{email,password}),user:token=>call('user',undefined,token),
     createAdmin:async(email,password)=>{
