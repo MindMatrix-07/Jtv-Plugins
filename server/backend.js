@@ -68,7 +68,8 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
   }
   async function accountResult(profile,password,forApp) {
     assert(profile?.enabled,'Account access is disabled',403);
-    const session=await auth.phoneLogin(profile.jio_phone,password);
+    let session;
+    try{session=await auth.phoneLogin(profile.jio_phone,password);}catch(e){if(e.status===401)throw new HttpError(401,'ID or password is incorrect');throw e;}
     assert(session.user?.id===profile.auth_user_id,'ID or password is incorrect',401);
     const result={accessToken:session.access_token,expiresIn:session.expires_in||3600,
       profile:{id:profile.id,publicId:profile.public_id,phone:profile.jio_phone,name:profile.name}};
