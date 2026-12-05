@@ -20,6 +20,8 @@ New app account registration retains its verified Jio session after the account 
 
 Authenticated routes under either `/api/account` or `/api/admin`: `GET/DELETE /jio/connection`, `POST /jio/connect/send`, `POST /jio/connect/verify`, `GET /jio?q=…`, `GET /jio/epg?channelId=…`. OTP sending is a deliberate user action. Automated tests use a simulated Jio identity service; real OTP delivery and a real connected Jio lookup require the account owner.
 
+Jio's CDN returns HTTP 450 to Supabase's fetch runtime, including when invoked in Mumbai. Website data requests therefore use the Vercel Node function in `bom1`. Supabase verifies the portal session and releases the connected Jio context only to requests carrying the private proxy proof and relay header. The Vercel handler consumes that context internally and returns only channel/programme data to browsers. Client-supplied relay headers are never forwarded. `GET /api/admin/jio/health` checks public CDN reachability after validating the admin session; it returns status codes, Surya matches, and a sample guide count without credentials.
+
 ## Identity and ownership
 
 A phone number sent by a client is not trusted as proof. Account creation requires successful server-side verification of a Jio OTP with a time-limited, rate-limited challenge. The app prefills the number from its Jio phone sign-in. Shared server-login credentials cannot establish a personal phone identity; those users must first sign in with their own Jio number. Jio credentials are retained only as encrypted sessions in the server-managed connection table for channel lookup and EPG; they are never returned to browser clients or written into user profiles.

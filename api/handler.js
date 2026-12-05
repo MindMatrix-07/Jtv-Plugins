@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { searchJio, fetchJioEpg, HttpError } from '../server/backend.js';
 const PROJECT='https://msjjkkjvogpxcrhmpeoz.supabase.co';
 const cookieName='jtv_admin';
 function cookie(req,name=cookieName) { const all=req.headers.cookie||''; return all.split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||''; }
@@ -49,21 +50,33 @@ export default async function handler(req,res) {
   }
   try {
     const upstream=new URL((process.env.SUPABASE_URL||PROJECT)+'/functions/v1/jtv-plugins');
-    upstream.searchParams.set('route',path);
+    const jioHealth=path==='/admin/jio/health'&&req.method==='GET';
+    upstream.searchParams.set('route',jioHealth?'/admin/session':path);
     for(const [key,value] of u.searchParams) if(key!=='path' && key!=='route') upstream.searchParams.append(key,value);
     const headers={'Content-Type':'application/json'};
-    if(path.startsWith('/admin/') && adminProof)headers['X-JTV-Admin-Proof']=adminProof;
+    const relayJio=!!adminProof&&req.method==='GET'&&/^\/(?:admin|account)\/jio(?:\/epg)?$/.test(path);
+    if((path.startsWith('/admin/')||relayJio) && adminProof)headers['X-JTV-Admin-Proof']=adminProof;
+    if(relayJio)headers['X-JTV-Jio-Relay']='vercel';
     const token=path.startsWith('/admin/')?verifiedAdminCookie():isAccount&&!native?cookie(req,'jtv_user'):(req.headers.authorization||'').replace(/^Bearer /i,'');
     if(token) headers.Authorization='Bearer '+token;
     const payload=['GET','HEAD'].includes(req.method)?undefined:typeof req.body==='string'?req.body:JSON.stringify(req.body||{});
     if(payload && payload.length>65536){res.statusCode=413;return res.end('{"error":"Request too large"}');}
     const response=await fetch(upstream,{method:req.method,headers,body:payload,redirect:'error',signal:AbortSignal.timeout(path==='/account/jio/register'?55000:25000)});
     let data=await response.json();
+    if(response.ok&&jioHealth){
+      const root='https://jiotvapi.cdn.jio.com/apis/';
+      const routes={catalogue:'v3.1/getMobileChannelList/get/?langId=6&os=android&devicetype=phone&usertype=JIO&version=422',dictionary:'v1.3/dictionary/dictionary?langId=6',epg:'v1.3/getepg/get?offset=0&channel_id=443&langId=6'};
+      data={region:process.env.VERCEL_REGION||'local',checks:await Promise.all(Object.entries(routes).map(async([name,p])=>{try{const r=await fetch(root+p,{headers:{'User-Agent':'okhttp/4.12.0',appname:'RJIL_JioTV',os:'android',devicetype:'phone'},signal:AbortSignal.timeout(12000)});const d=await r.json().catch(()=>null);return{name,status:r.status,...(name==='catalogue'&&d?{matches:(d.result||[]).filter(c=>/surya/i.test(c.channel_name)).map(c=>({id:c.channel_id,name:c.channel_name}))}:{}),...(name==='epg'&&d?{programs:d.epg?.length||0}:{})};}catch{return{name,status:0};}}))};
+    }
+    if(response.ok&&relayJio){
+      if(!data.jioSession?.ssoToken)throw new HttpError(502,'Jio session is unavailable. Connect Jio again.');
+      data=path.endsWith('/epg')?{channelId:u.searchParams.get('channelId'),programs:await fetchJioEpg(u.searchParams.get('channelId'),data.jioSession)}:{channels:await searchJio(u.searchParams.get('q')||'',data.jioSession)};
+    }
     if(response.ok && (path==='/admin/login'||path==='/admin/setup'||(!native&&(path==='/account/login'||path==='/account/jio/register')))) {
       res.setHeader('Set-Cookie',cookieValue(!isAccount&&adminSigningKey?signAdmin(data.accessToken):data.accessToken,Math.min(Number(data.expiresIn)||3600,3600)));
       data=isAccount?{profile:data.profile}:{email:data.email};
     }
     res.statusCode=response.status;
     res.end(JSON.stringify(data));
-  } catch {res.statusCode=503;res.end('{"error":"The service is temporarily unavailable. Please retry."}');}
+  } catch(error) {res.statusCode=error instanceof HttpError?error.status:503;res.end(JSON.stringify({error:error instanceof HttpError?error.message:'The service is temporarily unavailable. Please retry.'}));}
 }
