@@ -41,8 +41,6 @@
     form.addEventListener('submit',e=>e.preventDefault());
     mode.addEventListener('change',save); accent.addEventListener('input',save);
     document.querySelectorAll('[data-accent]').forEach(b => b.addEventListener('click',()=>{accent.value=b.dataset.accent;save();}));
-    document.querySelector('#restore-light').addEventListener('click',()=>{mode.value='light';accent.value='#f0a12e';save();});
-    document.querySelector('#restore-dark').addEventListener('click',()=>{mode.value='dark';accent.value='#828fff';save();});
     const back=document.querySelector('#settings-back');
     back.href=new URLSearchParams(location.search).get('from')==='admin'?'/admin':'/';
     window.addEventListener('storage',e=>{if(e.key===key)sync();});

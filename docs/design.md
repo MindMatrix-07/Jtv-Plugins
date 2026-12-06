@@ -9,7 +9,7 @@ The shared presentation layer is `public/theme-linear.css`, loaded after the exi
 
 ## Appearance settings
 
-`/settings` switches between the Linear dark design and the original light styles. `appearance.js` disables the dark stylesheet for light mode and saves mode/accent in browser localStorage under `jtv-appearance`. `appearance.css` applies shared accent tokens to both designs. Presets and custom colours use automatically chosen black/white button text for contrast. Restore buttons recover original light/amber or dark/violet defaults. Preferences stay in this browser and are shared across tabs, sign-in, recovery, and policy pages; they are not uploaded to an account.
+`/settings` switches between the Linear dark design and the original light styles. `appearance.js` disables the dark stylesheet for light mode and saves mode/accent in browser localStorage under `jtv-appearance`. `appearance.css` applies shared accent tokens to both designs. Presets and custom colours use automatically chosen black/white button text for contrast. Preferences stay in this browser and are shared across tabs, sign-in, recovery, and policy pages; they are not uploaded to an account.
 
 ## Revert
 

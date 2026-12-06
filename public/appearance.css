@@ -40,7 +40,6 @@ button:focus-visible,a:focus-visible { outline-color:var(--accent-readable); }
 .custom-accent { display:flex; flex-wrap:wrap; align-items:center; gap:14px; }
 .custom-accent input { width:54px; height:44px; padding:4px; cursor:pointer; }
 .custom-accent output { font:13px ui-monospace,Consolas,monospace; color:var(--muted); }
-.appearance-reset { display:flex; flex-wrap:wrap; gap:12px; padding-top:22px; border-top:1px solid var(--line); }
 #appearance-status { min-height:24px; margin:0; }
 :root[data-mode=light] .settings-header .brand { color:#202633; }
 :root[data-mode=light] .appearance-panel { --surface:#fff; }
@@ -53,5 +52,4 @@ button:focus-visible,a:focus-visible { outline-color:var(--accent-readable); }
   .appearance-main { padding:32px 20px; }
   .appearance-main h1 { font-size:32px; }
   .appearance-panel { padding:22px; }
-  .appearance-reset button { white-space:normal; flex:1; }
 }
