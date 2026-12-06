@@ -2,6 +2,13 @@ import {searchJioPublic,fetchPublicEpg} from './jio-data.js';
 const $ = s => document.querySelector(s);
 function E(tag,attrs={},...children){const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(k==='class')e.className=v;else if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else if(v!==undefined&&v!==null){if(k in e)e[k]=v;else e.setAttribute(k,String(v));}}for(const c of children.flat())if(c!==null&&c!==undefined)e.append(c instanceof Node?c:document.createTextNode(String(c)));return e;}
 const button=(label,action,style='secondary')=>E('button',{type:'button',class:style,onclick:action},label);
+function previewButton(channel){const b=button('▶ Play',()=>openPreview(channel),'secondary preview-button');b.setAttribute('aria-label',`Preview ${channel.name}`);return b;}
+function openPreview(channel){
+ const dialog=$('#stream-preview'),frame=$('#stream-preview-frame');
+ frame.src=`/player?channel=${encodeURIComponent(channel.id)}&mode=${role}`;dialog.showModal();
+}
+$('#close-preview').addEventListener('click',()=>$('#stream-preview').close());
+$('#stream-preview').addEventListener('close',()=>{$('#stream-preview-frame').src='about:blank';});
 const adminPage=/^\/admin(?:\/|$)/.test(location.pathname);
 let role=adminPage?'admin':'user',profile=null;
 const area=()=>role==='admin'?'/admin':'/account';
@@ -19,7 +26,7 @@ async function copy(value){try{await navigator.clipboard.writeText(value);toast(
 function logo(channel){const node=E('span',{class:'channel-logo'},channel.name.slice(0,2).toUpperCase());if(channel.logoUrl){const img=E('img',{src:channel.logoUrl,alt:'',loading:'lazy',referrerPolicy:'no-referrer'});img.addEventListener('error',()=>img.remove());node.replaceChildren(img);}return node;}
 const pluginName=id=>data.plugins.find(p=>p.id===id)?.name||'Plugin';
 const userName=id=>{const u=data.users.find(u=>u.id===id);return u?(u.public_id?u.name+' · '+u.public_id:u.name):'User';};
-function showLogin(message=''){ if(!setupToken)authMode(role);$('#workspace').hidden=true;$('#auth-screen').hidden=false;$('#auth-error').textContent=message; }
+function showLogin(message=''){ if($('#stream-preview').open)$('#stream-preview').close(); if(!setupToken)authMode(role);$('#workspace').hidden=true;$('#auth-screen').hidden=false;$('#auth-error').textContent=message; }
 async function loadState(){data=await api(area()+'/state');if(pluginId&&!data.plugins.some(p=>p.id===pluginId))pluginId='';render();}
 async function enter(identity,kind='user'){
  if((kind==='admin')!==adminPage){location.assign(kind==='admin'?'/admin':'/');return;}
@@ -42,7 +49,7 @@ function renderChannels(content){
  const library=E('section',{class:'library'},E('div',{class:'toolbar'},searchInput,role==='admin'?pluginFilter:null,role==='admin'?audienceFilter:null,E('span',{class:'toolbar-count',id:'table-count'})),E('div',{id:'channel-rows'}));content.append(library);renderChannelRows();
 }
 function renderChannelRows(){const rows=data.channels.filter(c=>(!pluginId||c.pluginId===pluginId)&&(!audience||c.audience===audience)&&`${c.name} ${c.category} ${c.language} ${c.channelNumber}`.toLowerCase().includes(search.toLowerCase()));$('#table-count').textContent=rows.length+' channels';const container=$('#channel-rows');container.replaceChildren();if(!rows.length){container.append(empty(data.channels.length?'No matching channels':'No channels yet',data.channels.length?'Try a different search or filter.':'Add a channel to get started.','Add channel',()=>openChannel()));return;}
- const tableRows=rows.map(c=>E('tr',{},E('td',{},E('div',{class:'channel-cell'},logo(c),E('div',{},E('span',{class:'channel-name'},c.name),E('span',{class:'channel-sub'},c.language+' · '+pluginName(c.pluginId))))),E('td',{class:'number'},c.channelNumber?'# '+c.channelNumber:'—'),E('td',{},c.category),E('td',{},badge(role==='user'?'Only you':c.audience==='all'?'All users':`${c.userIds.length} selected ${c.userIds.length===1?'user':'users'}`,c.audience==='all'?'all':'specific')),E('td',{},badge(c.enabled?'Active':'Disabled',c.enabled?'active':'disabled')),E('td',{},E('div',{class:'row-actions'},role==='admin'?button('Review links',()=>reviewChannel(c),'subtle'):null,button('Edit',()=>openChannel(c),'subtle'),button('Delete',()=>deleteChannel(c),'subtle')))));
+ const tableRows=rows.map(c=>E('tr',{},E('td',{},E('div',{class:'channel-cell'},logo(c),E('div',{},E('span',{class:'channel-name'},c.name),E('span',{class:'channel-sub'},c.language+' · '+pluginName(c.pluginId))))),E('td',{class:'number'},c.channelNumber?'# '+c.channelNumber:'—'),E('td',{},c.category),E('td',{},badge(role==='user'?'Only you':c.audience==='all'?'All users':`${c.userIds.length} selected ${c.userIds.length===1?'user':'users'}`,c.audience==='all'?'all':'specific')),E('td',{},E('div',{class:'stream-status'},badge(c.enabled?'Active':'Disabled',c.enabled?'active':'disabled'),previewButton(c))),E('td',{},E('div',{class:'row-actions'},role==='admin'?button('Review links',()=>reviewChannel(c),'subtle'):null,button('Edit',()=>openChannel(c),'subtle'),button('Delete',()=>deleteChannel(c),'subtle')))));
  container.append(table(['CHANNEL','NUMBER','CATEGORY','AUDIENCE','STATUS',''],tableRows),E('div',{class:'table-footer'},E('span',{},rows.length+' channels in this view'),E('span',{},'Stream links stay off the channel list')));
 }
 function renderPlugins(content){if(!data.plugins.length){content.append(E('section',{class:'library'},empty('Create your first plugin','Give your collection a name. Users install it with a plugin URL and their own access key.','Create plugin',()=>openPlugin())));return;}const grid=E('div',{class:'plugin-grid'});data.plugins.forEach(p=>{const count=data.channels.filter(c=>c.pluginId===p.id).length;grid.append(E('article',{class:'plugin-card'},E('div',{class:'plugin-card-top'},E('span',{class:'plugin-icon'},'◈'),badge(p.enabled?'Active':'Disabled',p.enabled?'active':'disabled')),E('h2',{},p.name),E('p',{},`${count} channels · ${data.keys.filter(k=>k.plugin_id===p.id&&k.enabled).length} active access keys`),E('div',{class:'plugin-url',title:pluginUrl(p)},pluginUrl(p)),E('div',{class:'card-actions'},button('Copy plugin URL',()=>copy(pluginUrl(p))),button('Edit',()=>openPlugin(p),'subtle'),button('Issue key',()=>openKey(p.id),'subtle'))));});content.append(grid);}

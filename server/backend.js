@@ -263,6 +263,11 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
         }
         if(path==='/account/jio'||path.startsWith('/account/jio/'))return await jioRoute(req,u,current.auth_user_id);
         if(path==='/account/channels' && req.method==='POST')return json(await saveChannel(await body(req),current));
+        const preview=path.match(/^\/account\/channels\/([a-f0-9-]+)\/preview$/i);
+        if(preview && req.method==='POST'){
+          const c=await store.channel(preview[1]);assert(c?.owner_user_id===current.id,'Channel access denied',403);
+          return json({name:c.name,url:c.stream_url,format:c.stream_format,headers:c.stream_headers||{}});
+        }
         const own=path.match(/^\/account\/channels\/([a-f0-9-]+)$/i);
         if(own && req.method==='DELETE'){
           const c=await store.channel(own[1]);assert(c?.owner_user_id===current.id,'Channel access denied',403);
@@ -335,6 +340,11 @@ export function createBackend({ store, auth, jio = searchJio, jioIdentity = jioN
           return json(await saveChannel(await body(req)));
         }
         const review=path.match(/^\/admin\/channels\/([a-f0-9-]+)\/review$/i);
+        const preview=path.match(/^\/admin\/channels\/([a-f0-9-]+)\/preview$/i);
+        if(preview && req.method==='POST'){
+          const c=await store.channel(preview[1]);assert(c,'Channel not found',404);
+          return json({name:c.name,url:c.stream_url,format:c.stream_format,headers:c.stream_headers||{}});
+        }
         if(review && req.method==='GET'){
           const c=await store.channel(review[1]);assert(c,'Channel not found',404);
           return json({id:c.id,name:c.name,streamUrl:c.stream_url,headers:c.stream_headers||{},ownerUserId:c.owner_user_id||null});

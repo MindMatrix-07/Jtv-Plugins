@@ -1,5 +1,16 @@
 # Jio-linked personal channel accounts
 
+## Website stream preview
+
+Play beside channel Status opens an isolated browser player. The server returns a saved source only after validating the account and channel ownership (or administrator session). No public source endpoint or media proxy is added. HLS.js 1.7.4 is pinned and bundled locally with its license; browsers with native HLS can fall back to it. M3U playlists provide a channel selector for HLS entries. Stream links are never inserted into page URLs or the channel list, but the authorized browser necessarily receives them for playback.
+
+The source must support HTTPS and browser CORS. Custom headers that browsers prohibit cannot be reproduced; native HLS cannot attach custom headers. The player reports these limits, unsupported media, blocked requests, and timeouts. Closing or stopping destroys playback and aborts pending loads. Only the isolated /player page allows media connections to arbitrary HTTPS sources; dashboard CSP remains restricted.
+
+## Contributors
+
+- [MindMatrix-07](https://github.com/MindMatrix-07) — project owner and direction.
+- ChatGPT (OpenAI) — AI-assisted development and testing.
+- [F-e-n-y-x and upstream contributors](https://github.com/F-e-n-y-x/JioTV-AndroidTV-) — original Android app.
 ## Policies and app agreement
 
 Public pages at /privacy and /terms explain account and channel data, administrator access to saved links, current retention and deletion controls, and responsibility for user-added streams. No contact information is published. App 2.0.43 requires an unchecked agreement box before account fields appear; this is a per-dialog gate, with no separate uploaded consent-history record.
