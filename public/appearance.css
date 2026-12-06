@@ -41,7 +41,6 @@ button:focus-visible,a:focus-visible { outline-color:var(--accent-readable); }
 .custom-accent input { width:54px; height:44px; padding:4px; cursor:pointer; }
 .custom-accent output { font:13px ui-monospace,Consolas,monospace; color:var(--muted); }
 #appearance-status { min-height:24px; margin:0; }
-.contributors {margin-top:24px;gap:8px}.contributors p{margin:0}.contributors a{color:var(--accent-readable)}
 :root[data-mode=light] .settings-header .brand { color:#202633; }
 :root[data-mode=light] .appearance-panel { --surface:#fff; }
 @media(max-width:760px) {
