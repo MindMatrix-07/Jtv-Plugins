@@ -2,7 +2,7 @@
   "version": 2,
   "framework": null,
   "outputDirectory": "public",
-  "rewrites": [
+  "rewrites": [{"source":"/settings","destination":"/settings.html"},
     {"source":"/privacy","destination":"/privacy.html"},
     {"source":"/terms","destination":"/terms.html"},
     {"source":"/recover","destination":"/recover.html"},
