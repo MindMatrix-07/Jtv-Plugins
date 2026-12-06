@@ -9,7 +9,7 @@ The source must support HTTPS and browser CORS. Custom headers that browsers pro
 ## Contributors
 
 - [MindMatrix-07](https://github.com/MindMatrix-07) — project owner and direction.
-- ChatGPT (OpenAI) — AI-assisted development and testing.
+- [Codex (OpenAI)](https://github.com/codex) — AI-assisted development and testing.
 - [F-e-n-y-x and upstream contributors](https://github.com/F-e-n-y-x/JioTV-AndroidTV-) — original Android app.
 ## Policies and app agreement
 
